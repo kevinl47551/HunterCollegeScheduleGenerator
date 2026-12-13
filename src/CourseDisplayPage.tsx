@@ -5,15 +5,50 @@ import './CourseDisplayPage.css'
 import { fetchCourses, fetchSections, getCatalogConfig } from './hunterCatalogApi'
 import type { CatalogConfig, Course, Professor, Section, SectionList, Term, Times } from './hunterCatalogTypes'
 
-type SectionState =
-  | { status: 'loading' }
-  | { status: 'error'; message: string }
-  | { status: 'done'; data: SectionList }
-
-interface SelectedCourse {
+// What the schedule generator takes, one per added course. `sections` holds only the
+// sections the user is keeping, all from the selected term; it is null until they load.
+export interface SelectedCourse {
   priority: number
   course: Course
+  sections: SectionList | null
 }
+
+// Which list of a SectionList a section lives in. `recs` and `labs` are grouped by
+// the section's customFields.associatedClass, so the group comes from the section itself.
+type SectionListName = 'lectures' | 'recs' | 'labs'
+
+// A section the user removed, and which list to put it back into.
+interface RemovedSection {
+  section: Section
+  from: SectionListName
+}
+
+const sameSection = (a: Section, b: Section) => a.sectionNumber === b.sectionNumber
+
+// Copy of `list` without `section`. A group left empty is kept (as []), so it still shows
+// that the lecture needs a lab or recitation even though the user removed them all.
+function withoutSection(list: SectionList, from: SectionListName, section: Section): SectionList {
+  if (from === 'lectures') {
+    return { ...list, lectures: list.lectures.filter(s => !sameSection(s, section)) }
+  }
+  const key = section.customFields.associatedClass
+  const groups = list[from]
+  return { ...list, [from]: { ...groups, [key]: (groups[key] ?? []).filter(s => !sameSection(s, section)) } }
+}
+
+// Copy of `list` with `section` added back to the end of its list (and group).
+function withSection(list: SectionList, from: SectionListName, section: Section): SectionList {
+  if (from === 'lectures') return { ...list, lectures: [...list.lectures, section] }
+  const key = section.customFields.associatedClass
+  const groups = list[from]
+  return { ...list, [from]: { ...groups, [key]: [...(groups[key] ?? []), section] } }
+}
+
+// All sections in a grouped list, ordered by group.
+const flatten = (groups: Record<string, Section[]>) =>
+  Object.keys(groups)
+    .sort()
+    .flatMap(k => groups[k])
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
@@ -27,6 +62,13 @@ const DEFAULT_PRIORITY = 5
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n))
 
+// Copy of `obj` without `key`.
+function omit<T>(obj: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...obj }
+  delete next[key]
+  return next
+}
+
 // 930 -> "9:30 AM", 1550 -> "3:50 PM"
 function formatTime(t: number): string {
   const h = Math.floor(t / 100)
@@ -35,11 +77,8 @@ function formatTime(t: number): string {
   return `${h % 12 || 12}:${m.toString().padStart(2, '0')} ${suffix}`
 }
 
-// The API returns `times` as an array of meetings; accept a single object too.
 function meetingsOf(section: Section): Times[] {
-  const times = section.times as Times | Times[] | undefined
-  if (!times) return []
-  return Array.isArray(times) ? times : [times]
+  return section.times ?? []
 }
 
 function professorNames(section: Section, professors: Record<string, Professor>): string {
@@ -90,26 +129,39 @@ function SectionRow({ section, professors, removed, onToggle }: SectionRowProps)
 }
 
 interface SectionsDropdownProps {
-  state: SectionState | undefined
-  isRemoved: (section: Section) => boolean
-  onToggle: (section: Section) => void
+  sections: SectionList | null
+  error: string | undefined
+  removed: RemovedSection[]
+  onRemove: (section: Section, from: SectionListName) => void
+  onRestore: (section: Section) => void
 }
 
-function SectionsDropdown({ state, isRemoved, onToggle }: SectionsDropdownProps) {
-  if (!state || state.status === 'loading') return <p className="muted">Loading sections…</p>
-  if (state.status === 'error') return <p className="error">Could not load sections: {state.message}</p>
+function SectionsDropdown({ sections, error, removed, onRemove, onRestore }: SectionsDropdownProps) {
+  if (error) return <p className="error">Could not load sections: {error}</p>
+  if (!sections) return <p className="muted">Loading sections…</p>
 
-  const { lectures, secondary, professor } = state.data
-  if (lectures.length === 0 && secondary.length === 0) {
+  const { lectures, professor } = sections
+  const recs = flatten(sections.recs)
+  const labs = flatten(sections.labs)
+  if (lectures.length === 0 && recs.length === 0 && labs.length === 0 && removed.length === 0) {
     return <p className="muted">No active sections this term.</p>
   }
-  const row = (s: Section) => (
+  const row = (from: SectionListName) => (s: Section) => (
     <SectionRow
       key={s.sectionNumber}
       section={s}
       professors={professor}
-      removed={isRemoved(s)}
-      onToggle={() => onToggle(s)}
+      removed={false}
+      onToggle={() => onRemove(s, from)}
+    />
+  )
+  const removedRow = ({ section: s }: RemovedSection) => (
+    <SectionRow
+      key={s.sectionNumber}
+      section={s}
+      professors={professor}
+      removed
+      onToggle={() => onRestore(s)}
     />
   )
   return (
@@ -118,15 +170,31 @@ function SectionsDropdown({ state, isRemoved, onToggle }: SectionsDropdownProps)
         <>
           <h4>Lectures</h4>
           <ul className="course-list">
-            {lectures.map(row)}
+            {lectures.map(row('lectures'))}
           </ul>
         </>
       )}
-      {secondary.length > 0 && (
+      {recs.length > 0 && (
         <>
-          <h4>Labs / recitations</h4>
+          <h4>Recitations</h4>
           <ul className="course-list">
-            {secondary.map(row)}
+            {recs.map(row('recs'))}
+          </ul>
+        </>
+      )}
+      {labs.length > 0 && (
+        <>
+          <h4>Labs</h4>
+          <ul className="course-list">
+            {labs.map(row('labs'))}
+          </ul>
+        </>
+      )}
+      {removed.length > 0 && (
+        <>
+          <h4>Removed</h4>
+          <ul className="course-list">
+            {removed.map(removedRow)}
           </ul>
         </>
       )}
@@ -146,25 +214,32 @@ function CourseDisplayPage() {
   const [loading, setLoading] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
 
+  // The generator's input. Everything else about added courses is UI state, keyed by course id.
   const [selected, setSelected] = useState<SelectedCourse[]>([])
+  const [removedSections, setRemovedSections] = useState<Record<string, RemovedSection[]>>({})
+  const [sectionErrors, setSectionErrors] = useState<Record<string, string>>({})
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [sections, setSections] = useState<Record<string, SectionState>>({})
 
   const [perSemester, setPerSemester] = useState(MIN_PER_SEMESTER)
   const [priorityError, setPriorityError] = useState<string | null>(null)
-  // Sections the user removed, keyed by term + course + section number.
-  const [removedSections, setRemovedSections] = useState<Set<string>>(new Set())
 
   // Ignore responses from searches that were superseded by a newer one.
   const latestSearch = useRef(0)
-  // Section fetches already started, keyed by term + course, so none repeat.
+  // Section fetches already started for the selected term, keyed by term + course,
+  // so none repeat. Cleared when the term changes.
   const requested = useRef(new Set<string>())
+  // The selected term, readable from async callbacks so that responses for a term
+  // the user has since switched away from are dropped.
+  const currentTermId = useRef('')
 
   useEffect(() => {
     getCatalogConfig()
       .then(cfg => {
         setConfig(cfg)
-        if (cfg.terms.length > 0) setTermId(cfg.terms[0].id)
+        if (cfg.terms.length > 0) {
+          currentTermId.current = cfg.terms[0].id
+          setTermId(cfg.terms[0].id)
+        }
       })
       .catch((err: unknown) => setConfigError(String(err)))
   }, [])
@@ -176,13 +251,44 @@ function CourseDisplayPage() {
     if (requested.current.has(key)) return
     requested.current.add(key)
 
-    setSections(prev => ({ ...prev, [key]: { status: 'loading' } }))
+    const isCurrent = () => currentTermId.current === t.id
+
+    setSectionErrors(prev => omit(prev, course.id))
     fetchSections(cfg, course, t)
-      .then(data => setSections(prev => ({ ...prev, [key]: { status: 'done', data } })))
-      .catch((err: unknown) => {
-        requested.current.delete(key) // allow a retry later
-        setSections(prev => ({ ...prev, [key]: { status: 'error', message: String(err) } }))
+      .then(data => {
+        if (!isCurrent()) return
+        updateSections(course.id, () => data)
       })
+      .catch((err: unknown) => {
+        if (!isCurrent()) return
+        requested.current.delete(key) // allow a retry later
+        setSectionErrors(prev => ({ ...prev, [course.id]: String(err) }))
+      })
+  }
+
+  // Replace one course's section list. Does nothing if the course was removed meanwhile.
+  function updateSections(courseId: string, update: (prev: SectionList | null) => SectionList | null) {
+    setSelected(prev =>
+      prev.map(s => (s.course.id === courseId ? { ...s, sections: update(s.sections) } : s)),
+    )
+  }
+
+  function removeSection(courseId: string, section: Section, from: SectionListName) {
+    updateSections(courseId, prev => prev && withoutSection(prev, from, section))
+    setRemovedSections(prev => ({
+      ...prev,
+      [courseId]: [...(prev[courseId] ?? []), { section, from }],
+    }))
+  }
+
+  function restoreSection(courseId: string, section: Section) {
+    const entry = removedSections[courseId]?.find(r => sameSection(r.section, section))
+    if (!entry) return
+    updateSections(courseId, prev => prev && withSection(prev, entry.from, section))
+    setRemovedSections(prev => ({
+      ...prev,
+      [courseId]: (prev[courseId] ?? []).filter(r => !sameSection(r.section, section)),
+    }))
   }
 
   async function handleSearch(e: FormEvent) {
@@ -209,7 +315,7 @@ function CourseDisplayPage() {
 
   function addCourse(course: Course) {
     if (selected.some(s => s.course.id === course.id)) return
-    setSelected(prev => [...prev, { priority: DEFAULT_PRIORITY, course }])
+    setSelected(prev => [...prev, { priority: DEFAULT_PRIORITY, course, sections: null }])
     if (config && term) loadSections(config, course, term)
   }
 
@@ -220,8 +326,12 @@ function CourseDisplayPage() {
       next.delete(id)
       return next
     })
-    // Forget removed sections so the course starts fresh if added again.
-    setRemovedSections(prev => new Set([...prev].filter(k => !k.includes(`|${id}|`))))
+    setRemovedSections(prev => omit(prev, id))
+    setSectionErrors(prev => omit(prev, id))
+    // Its sections go away with the entry, so let them be fetched again if it's re-added.
+    for (const key of [...requested.current]) {
+      if (key.endsWith(`|${id}`)) requested.current.delete(key)
+    }
     setPriorityError(null)
   }
 
@@ -252,19 +362,6 @@ function CourseDisplayPage() {
     setPriorityError(null)
   }
 
-  const removedKey = (t: Term, course: Course, section: Section) =>
-    `${sectionKey(t, course)}|${section.sectionNumber}`
-
-  function toggleSection(t: Term, course: Course, section: Section) {
-    const key = removedKey(t, course, section)
-    setRemovedSections(prev => {
-      const next = new Set(prev)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }
-
   function toggleExpanded(course: Course) {
     setExpanded(prev => {
       const next = new Set(prev)
@@ -277,7 +374,15 @@ function CourseDisplayPage() {
   }
 
   function changeTerm(newTermId: string) {
+    if (newTermId === currentTermId.current) return
+    currentTermId.current = newTermId
     setTermId(newTermId)
+
+    // Every section must come from the selected term, so start every course over.
+    requested.current.clear()
+    setSelected(prev => prev.map(s => ({ ...s, sections: null })))
+    setRemovedSections({})
+    setSectionErrors({})
     const t = config?.terms.find(x => x.id === newTermId)
     if (config && t) selected.forEach(s => loadSections(config, s.course, t))
   }
@@ -350,9 +455,11 @@ function CourseDisplayPage() {
                   </div>
                   {open && term && (
                     <SectionsDropdown
-                      state={sections[sectionKey(term, course)]}
-                      isRemoved={s => removedSections.has(removedKey(term, course, s))}
-                      onToggle={s => toggleSection(term, course, s)}
+                      sections={entry.sections}
+                      error={sectionErrors[course.id]}
+                      removed={removedSections[course.id] ?? []}
+                      onRemove={(s, from) => removeSection(course.id, s, from)}
+                      onRestore={s => restoreSection(course.id, s)}
                     />
                   )}
                 </li>

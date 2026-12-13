@@ -127,19 +127,35 @@ export async function fetchCourses(cfg: CatalogConfig, courseName: string, page:
 }
 
 export function parseSections(data: any): SectionList {
+    const LECTURE = "Lecture"
+    const LAB = "Laboratory"
+    const REC = "Recitation"
+
     let lectures: Section[] = [];
-    let secondary: Section[] = [];
+    let recs: Record<string, Section[]> = {};
+    let labs: Record<string, Section[]> = {};
 
     (data.sections as Section[]).forEach(section => {
         if (section.status !== "Active") return;
-        if (section.sectionType === "Lecture")
+        if (section.sectionType === LECTURE) {
             lectures.push(section);
-        else secondary.push(section);
+        }
+        else if (section.sectionType === REC) {
+            const associated = section.customFields.associatedClass
+            if (!recs[associated]) recs[associated] = [section];
+            else recs[associated].push(section);
+        }
+        else if (section.sectionType === LAB) {
+            const associated = section.customFields.associatedClass
+            if (!labs[associated]) labs[associated] = [section];
+            else labs[associated].push(section);
+        }
     });
 
     return {
         lectures: lectures,
-        secondary: secondary,
+        recs: recs,
+        labs: labs, 
         professor: data.professors ?? {},
     }
 }

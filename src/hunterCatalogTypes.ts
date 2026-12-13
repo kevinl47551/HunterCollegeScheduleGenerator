@@ -40,8 +40,11 @@ export interface Section {
     sectionNumber: string;
     sectionType: string;
     status: string;
+    customFields: {
+        associatedClass: string;
+    }
     professors: string[];
-    times: Times
+    times: Times[];
 }
 
 export interface Professor {
@@ -53,6 +56,12 @@ export interface Professor {
 
 export interface SectionList {
     lectures: Section[];
-    secondary: Section[]; // for recitations + labs
+    recs: Record<string, Section[]>; // for recitations
+    labs: Record<string, Section[]>; // for labs
     professor: Record<string, Professor>; // keyed by the ids in Section.professors
+}
+
+export interface Schedule {
+    course: Course,
+    sections: Section[],
 }
