@@ -1,0 +1,130 @@
+.course-page {
+  display: flex;
+  flex: 1;
+  text-align: left;
+}
+
+.selected-panel {
+  width: 340px;
+  flex-shrink: 0;
+  padding: 16px;
+  border-right: 1px solid var(--border);
+}
+
+.search-panel {
+  flex: 1;
+  min-width: 0;
+  padding: 16px;
+}
+
+.search-form {
+  display: flex;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.search-form input {
+  flex: 1;
+  padding: 6px 8px;
+  font: inherit;
+}
+
+.course-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.course-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.course-item strong {
+  color: var(--text-h);
+}
+
+.course-item button {
+  flex-shrink: 0;
+}
+
+.term-select {
+  display: block;
+  font-size: 14px;
+  margin-bottom: 12px;
+}
+
+.selected-item {
+  border-bottom: 1px solid var(--border);
+}
+
+.selected-item > .course-item {
+  border-bottom: none;
+}
+
+.toggle {
+  flex: 1;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--text-h);
+  cursor: pointer;
+}
+
+.sections {
+  font-size: 14px;
+  padding: 0 0 8px 16px;
+}
+
+.sections h4 {
+  margin: 8px 0 4px;
+  font-size: 16px;
+  color: var(--text-h);
+}
+
+.section-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.section-row.removed .section-info {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
+.section-toggle {
+  flex-shrink: 0;
+  width: 1.8em;
+}
+
+.number-input {
+  width: 3.5em;
+  flex-shrink: 0;
+  font: inherit;
+}
+
+.small {
+  font-size: 14px;
+}
+
+.description {
+  font-size: 14px;
+  margin-top: 4px;
+}
+
+.muted {
+  font-size: 14px;
+}
+
+.error {
+  color: #d33;
+}
