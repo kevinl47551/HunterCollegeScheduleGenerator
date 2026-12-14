@@ -61,7 +61,13 @@ export interface SectionList {
     professor: Record<string, Professor>; // keyed by the ids in Section.professors
 }
 
+// One course in a schedule, with the sections chosen for it
+// (a lecture, plus a recitation and/or lab when its class has them).
+export interface ScheduledCourse {
+    course: Course;
+    sections: Section[];
+}
+
 export interface Schedule {
-    course: Course,
-    sections: Section[],
+    courses: ScheduledCourse[];
 }

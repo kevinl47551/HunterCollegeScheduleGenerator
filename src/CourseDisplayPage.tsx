@@ -8,9 +8,9 @@ import type { CatalogConfig, Course, Professor, Section, SectionList, Term, Time
 // What the schedule generator takes, one per added course. `sections` holds only the
 // sections the user is keeping, all from the selected term; it is null until they load.
 export interface SelectedCourse {
-  priority: number
-  course: Course
-  sections: SectionList | null
+  priority: number;
+  course: Course;
+  sections: SectionList | null;
 }
 
 // Which list of a SectionList a section lives in. `recs` and `labs` are grouped by
