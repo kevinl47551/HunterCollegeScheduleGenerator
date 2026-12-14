@@ -3,7 +3,8 @@ import type { FormEvent } from 'react'
 
 import './CourseDisplayPage.css'
 import { fetchCourses, fetchSections, getCatalogConfig } from './hunterCatalogApi'
-import type { CatalogConfig, Course, Professor, Section, SectionList, Term, Times } from './hunterCatalogTypes'
+import type { CatalogConfig, Course, Professor, Schedule, Section, SectionList, Term, Times } from './hunterCatalogTypes'
+import { generateSchedules, getGaps, toMinutes } from './utils'
 
 // What the schedule generator takes, one per added course. `sections` holds only the
 // sections the user is keeping, all from the selected term; it is null until they load.
@@ -89,6 +90,29 @@ function professorNames(section: Section, professors: Record<string, Professor>)
   return names.length > 0 ? names.join(', ') : 'Staff'
 }
 
+const sectionLabel = (section: Section) => `${section.sectionType} ${section.sectionNumber}`
+
+// A section's type and number, professors and meeting times.
+function SectionInfo({ section, professors }: { section: Section; professors: Record<string, Professor> }) {
+  const meetings = meetingsOf(section)
+  return (
+    <div className="section-info">
+      <strong>{sectionLabel(section)}</strong>
+      <div>{professorNames(section, professors)}</div>
+      {meetings.length === 0 ? (
+        <div className="muted">No meeting times listed</div>
+      ) : (
+        meetings.map((m, i) => (
+          <div key={i}>
+            {(m.day ?? []).map(d => DAYS[d] ?? d).join('/')} {formatTime(m.start)}–{formatTime(m.end)}
+            {m.classroom && <span className="muted"> · {m.classroom}</span>}
+          </div>
+        ))
+      )}
+    </div>
+  )
+}
+
 interface SectionRowProps {
   section: Section
   professors: Record<string, Professor>
@@ -97,24 +121,10 @@ interface SectionRowProps {
 }
 
 function SectionRow({ section, professors, removed, onToggle }: SectionRowProps) {
-  const meetings = meetingsOf(section)
-  const label = `${section.sectionType} ${section.sectionNumber}`
+  const label = sectionLabel(section)
   return (
     <li className={removed ? 'section-row removed' : 'section-row'}>
-      <div className="section-info">
-        <strong>{label}</strong>
-        <div>{professorNames(section, professors)}</div>
-        {meetings.length === 0 ? (
-          <div className="muted">No meeting times listed</div>
-        ) : (
-          meetings.map((m, i) => (
-            <div key={i}>
-              {(m.day ?? []).map(d => DAYS[d] ?? d).join('/')} {formatTime(m.start)}–{formatTime(m.end)}
-              {m.classroom && <span className="muted"> · {m.classroom}</span>}
-            </div>
-          ))
-        )}
-      </div>
+      <SectionInfo section={section} professors={professors} />
       <button
         type="button"
         className="section-toggle"
@@ -202,6 +212,181 @@ function SectionsDropdown({ sections, error, removed, onRemove, onRestore }: Sec
   )
 }
 
+// A generated schedule and its total minutes of gaps, which it is ordered by.
+interface RankedSchedule {
+  schedule: Schedule
+  gaps: number
+}
+
+// How many schedules to show at first, and how many more each "Show more" adds.
+const SCHEDULES_PAGE = 25
+
+// Days shown in the week grid: Monday (1) to Saturday (6), as indexes into DAYS.
+const GRID_DAYS = [1, 2, 3, 4, 5, 6]
+// Height of one hour in the week grid, in pixels.
+const HOUR_HEIGHT = 44
+// Number of course colors (.course-color-0 … -6 in the CSS); MAX_PER_SEMESTER fits.
+const COURSE_COLORS = 7
+
+// Whole hours (in minutes) the week grid spans, so every schedule shares one time axis.
+function gridRange(schedules: RankedSchedule[]): { start: number; end: number } {
+  let start = Infinity
+  let end = -Infinity
+  for (const { schedule } of schedules) {
+    for (const { sections } of schedule.courses) {
+      for (const section of sections) {
+        for (const t of meetingsOf(section)) {
+          start = Math.min(start, toMinutes(t.start))
+          end = Math.max(end, toMinutes(t.end))
+        }
+      }
+    }
+  }
+  if (start > end) return { start: 9 * 60, end: 17 * 60 } // no meeting times at all
+  return { start: Math.floor(start / 60) * 60, end: Math.ceil(end / 60) * 60 }
+}
+
+// 13 -> "1 PM"
+const formatHour = (h: number) => `${h % 12 || 12} ${h >= 12 ? 'PM' : 'AM'}`
+
+interface WeekGridProps {
+  schedule: Schedule
+  range: { start: number; end: number }
+  colorOf: (courseId: string) => number
+}
+
+// Monday–Saturday timetable with one block per meeting, colored by course.
+function WeekGrid({ schedule, range, colorOf }: WeekGridProps) {
+  const height = ((range.end - range.start) / 60) * HOUR_HEIGHT
+  const top = (minutes: number) => ((minutes - range.start) / 60) * HOUR_HEIGHT
+  const hours: number[] = []
+  for (let m = range.start; m < range.end; m += 60) hours.push(m / 60)
+
+  return (
+    <div className="week-grid" role="img" aria-label="Weekly timetable">
+      <div className="week-corner" />
+      {GRID_DAYS.map(d => (
+        <div key={d} className="week-day-name">
+          {DAYS[d]}
+        </div>
+      ))}
+
+      <div className="week-times" style={{ height }}>
+        {hours.map(h => (
+          <span key={h} style={{ top: top(h * 60) }}>
+            {formatHour(h)}
+          </span>
+        ))}
+      </div>
+      {GRID_DAYS.map(d => (
+        <div
+          key={d}
+          className="week-day"
+          style={{ height, backgroundSize: `100% ${HOUR_HEIGHT}px` }}
+        >
+          {schedule.courses.flatMap(({ course, sections }) =>
+            sections.flatMap(section =>
+              meetingsOf(section)
+                .filter(t => (t.day ?? []).includes(d))
+                .map((t, i) => {
+                  const start = toMinutes(t.start)
+                  const end = toMinutes(t.end)
+                  const time = `${formatTime(t.start)}–${formatTime(t.end)}`
+                  return (
+                    <div
+                      key={`${section.sectionNumber}-${i}`}
+                      className={`week-block course-color-${colorOf(course.id)}`}
+                      style={{ top: top(start), height: top(end) - top(start) }}
+                      title={`${course.courseName}\n${sectionLabel(section)}\n${DAYS[d]} ${time}${t.classroom ? `\n${t.classroom}` : ''}`}
+                    >
+                      <strong>{course.courseName}</strong>
+                      <span>
+                        {section.sectionType} · {time}
+                      </span>
+                    </div>
+                  )
+                }),
+            ),
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+interface SchedulesViewProps {
+  schedules: RankedSchedule[]
+  // Professor names by course id, from each course's section list.
+  professors: Record<string, Record<string, Professor>>
+  // Color slot by course id, fixed when the schedules were generated so a course
+  // keeps its color in every schedule.
+  colors: Record<string, number>
+  onBack: () => void
+}
+
+function SchedulesView({ schedules, professors, colors, onBack }: SchedulesViewProps) {
+  const [shown, setShown] = useState(SCHEDULES_PAGE)
+  const range = gridRange(schedules)
+  const colorOf = (courseId: string) => colors[courseId] ?? 0
+
+  return (
+    <>
+      <div className="schedules-header">
+        <h2>Schedules ({schedules.length})</h2>
+        <button type="button" onClick={onBack}>
+          Back to search
+        </button>
+      </div>
+
+      {schedules.length === 0 ? (
+        <p className="muted">
+          No schedules found. Try adding more courses, lowering the number of courses this
+          semester, or adding back removed sections.
+        </p>
+      ) : (
+        <p className="muted">Ordered by least time between classes.</p>
+      )}
+
+      <ol className="schedule-list">
+        {schedules.slice(0, shown).map(({ schedule, gaps }, i) => (
+          <li key={i} className="schedule-card">
+            <h3>
+              Schedule {i + 1}{' '}
+              <span className="muted">
+                · {gaps} min of gaps
+              </span>
+            </h3>
+            <div className="schedule-body">
+              <ul className="course-list schedule-info">
+                {schedule.courses.map(({ course, sections }) => (
+                  <li key={course.id} className="schedule-course">
+                    <span className={`swatch course-color-${colorOf(course.id)}`} aria-hidden />
+                    <strong>{course.courseName}</strong>
+                    <ul className="course-list sections">
+                      {sections.map(s => (
+                        <li key={s.sectionNumber} className="section-row">
+                          <SectionInfo section={s} professors={professors[course.id] ?? {}} />
+                        </li>
+                      ))}
+                    </ul>
+                  </li>
+                ))}
+              </ul>
+              <WeekGrid schedule={schedule} range={range} colorOf={colorOf} />
+            </div>
+          </li>
+        ))}
+      </ol>
+
+      {shown < schedules.length && (
+        <button type="button" onClick={() => setShown(n => n + SCHEDULES_PAGE)}>
+          Show more ({schedules.length - shown} left)
+        </button>
+      )}
+    </>
+  )
+}
+
 function CourseDisplayPage() {
   const [config, setConfig] = useState<CatalogConfig | null>(null)
   const [configError, setConfigError] = useState<string | null>(null)
@@ -222,6 +407,13 @@ function CourseDisplayPage() {
 
   const [perSemester, setPerSemester] = useState(MIN_PER_SEMESTER)
   const [priorityError, setPriorityError] = useState<string | null>(null)
+
+  // Generated schedules, best first; null while the search view is showing.
+  const [schedules, setSchedules] = useState<RankedSchedule[] | null>(null)
+  const [scheduleProfessors, setScheduleProfessors] = useState<Record<string, Record<string, Professor>>>({})
+  const [scheduleColors, setScheduleColors] = useState<Record<string, number>>({})
+  // Bumped on every generate, so the schedules view starts over (back at the first page).
+  const [generation, setGeneration] = useState(0)
 
   // Ignore responses from searches that were superseded by a newer one.
   const latestSearch = useRef(0)
@@ -389,6 +581,35 @@ function CourseDisplayPage() {
 
   const selectedIds = new Set(selected.map(s => s.course.id))
 
+  // Generating before every course's sections load would quietly leave those courses out.
+  const sectionsLoading = selected.some(s => s.sections === null)
+
+  function handleGenerate() {
+    // Work out each schedule's gaps once, rather than again on every comparison.
+    const ranked = generateSchedules(selected, perSemester)
+      .map(schedule => ({ schedule, gaps: getGaps(schedule) }))
+      .sort((a, b) => a.gaps - b.gaps)
+
+    // Keep the professor names the schedules were made with, in case sections change later.
+    const professors: Record<string, Record<string, Professor>> = {}
+    for (const s of selected) professors[s.course.id] = s.sections?.professor ?? {}
+
+    // Each course's color comes from its place in the list, so it's the same in every schedule.
+    const colors: Record<string, number> = {}
+    selected.forEach((s, i) => (colors[s.course.id] = i % COURSE_COLORS))
+
+    setScheduleProfessors(professors)
+    setScheduleColors(colors)
+    setSchedules(ranked)
+    setGeneration(g => g + 1)
+
+    // Clear the search results, which the schedules replace.
+    setResults([])
+    setTotal(0)
+    setSearched(false)
+    setSearchError(null)
+  }
+
   return (
     <div className="course-page">
       <aside className="selected-panel">
@@ -420,6 +641,15 @@ function CourseDisplayPage() {
         </label>
 
         {priorityError && <p className="error small">{priorityError}</p>}
+
+        <button
+          type="button"
+          className="generate-button"
+          onClick={handleGenerate}
+          disabled={selected.length === 0 || sectionsLoading}
+        >
+          {sectionsLoading ? 'Loading sections…' : 'Generate schedules'}
+        </button>
 
         {selected.length === 0 ? (
           <p className="muted">No courses added yet.</p>
@@ -470,6 +700,16 @@ function CourseDisplayPage() {
       </aside>
 
       <main className="search-panel">
+        {schedules ? (
+          <SchedulesView
+            key={generation}
+            schedules={schedules}
+            professors={scheduleProfessors}
+            colors={scheduleColors}
+            onBack={() => setSchedules(null)}
+          />
+        ) : (
+        <>
         <h2>Search courses</h2>
         {config && <p className="muted">{config.catalogName}</p>}
 
@@ -513,6 +753,8 @@ function CourseDisplayPage() {
             )
           })}
         </ul>
+        </>
+        )}
       </main>
     </div>
   )

@@ -128,3 +128,167 @@
 .error {
   color: #d33;
 }
+
+.generate-button {
+  display: block;
+  width: 100%;
+  margin-bottom: 12px;
+}
+
+.schedules-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.schedule-list {
+  list-style: none;
+  padding: 0;
+  margin: 12px 0;
+}
+
+.schedule-card {
+  padding: 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.schedule-card h3 {
+  margin: 0 0 8px;
+  font-size: 18px;
+  color: var(--text-h);
+}
+
+.schedule-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.schedule-info {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.schedule-course {
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+/* Course colors: a fixed categorical order, checked for colorblind separation in
+   light and dark. Each course keeps its slot in every schedule. */
+.course-page {
+  --course-0: #257de0;
+  --course-1: #f47230;
+  --course-2: #00b894;
+  --course-3: #f2a600;
+  --course-4: #ee7fac;
+  --course-5: #008a17;
+  --course-6: #6a4ce2;
+  --course-ink-3: #0b0b0b; /* white text is unreadable on the light yellow */
+}
+
+@media (prefers-color-scheme: dark) {
+  .course-page {
+    --course-0: #338ced;
+    --course-1: #e76624;
+    --course-2: #00a888;
+    --course-3: #d28e05;
+    --course-4: #e24d8b;
+    --course-5: #0aac23;
+    --course-6: #9887ef;
+    --course-ink-3: #fff;
+  }
+}
+
+.course-color-0 { background: var(--course-0); }
+.course-color-1 { background: var(--course-1); }
+.course-color-2 { background: var(--course-2); }
+.course-color-3 { background: var(--course-3); color: var(--course-ink-3); }
+.course-color-4 { background: var(--course-4); }
+.course-color-5 { background: var(--course-5); }
+.course-color-6 { background: var(--course-6); }
+
+.swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 6px;
+  border-radius: 2px;
+}
+
+.week-grid {
+  flex: 2 1 420px;
+  display: grid;
+  grid-template-columns: 44px repeat(6, minmax(64px, 1fr));
+  font-size: 11px;
+}
+
+.week-day-name {
+  padding-bottom: 4px;
+  text-align: center;
+  font-weight: 600;
+  color: var(--text-h);
+}
+
+.week-times {
+  position: relative;
+}
+
+.week-times span {
+  position: absolute;
+  right: 6px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* One column per day, with a line at every hour. */
+.week-day {
+  position: relative;
+  border-left: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background-image: linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+}
+
+.week-day:last-child {
+  border-right: 1px solid var(--border);
+}
+
+.week-block {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 4px;
+  border-radius: 4px;
+  overflow: hidden;
+  color: #fff;
+  line-height: 1.2;
+  cursor: default;
+}
+
+.week-block.course-color-3 {
+  color: var(--course-ink-3);
+}
+
+.week-block strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.week-block span {
+  opacity: 0.9;
+}
+
+.schedule-course:last-child {
+  border-bottom: none;
+}
+
+.schedule-course strong {
+  color: var(--text-h);
+}

@@ -1,7 +1,7 @@
 import type { SelectedCourse } from "./CourseDisplayPage";
 import type { Schedule, ScheduledCourse, Section, Times } from "./hunterCatalogTypes";
 
-function toMinutes(t: number): number {
+export function toMinutes(t: number): number {
     return Math.floor(t / 100) * 60 + (t % 100);
 }
 
