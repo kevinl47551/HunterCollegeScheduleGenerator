@@ -140,6 +140,41 @@ export function generateSchedules(
 }
 
 
+// How much one extra day on campus counts against a schedule, in the same units as
+// getGaps (minutes). At 120, coming in one more day is as bad as two more hours of gaps.
+export const DAY_PENALTY = 120;
+
+// Number of different days a schedule has classes on.
+export function getDaysUsed(schedule: Schedule): number {
+    const days = new Set<number>();
+    for (const { sections } of schedule.courses) {
+        for (const section of sections) {
+            for (const time of section.times) {
+                for (const day of time.day) days.add(day);
+            }
+        }
+    }
+    return days.size;
+}
+
+// Penalty for a schedule spread over more days: DAY_PENALTY minutes for each day it
+// uses. Add it to getGaps to rank schedules that fit into fewer days higher.
+export function getSpreadPenalty(schedule: Schedule, perDay: number = DAY_PENALTY): number {
+    return getDaysUsed(schedule) * perDay;
+}
+
+// Sum of the priorities of the courses in a schedule, looked up by course id.
+export function getTotalPriority(schedule: Schedule, priorities: Record<string, number>): number {
+    return schedule.courses.reduce((sum, { course }) => sum + (priorities[course.id] ?? 0), 0);
+}
+
+// Orders by total priority, highest first. Meant to be applied after ordering by gaps
+// (and the spread penalty): the sort is stable, so schedules with the same total keep
+// that earlier order among themselves.
+export function orderByPriority<T>(items: T[], priorityOf: (item: T) => number): T[] {
+    return [...items].sort((a, b) => priorityOf(b) - priorityOf(a));
+}
+
 // Total minutes of free time between classes, summed over every day. Time before the
 // first class and after the last class of a day doesn't count.
 export function getGaps(schedule: Schedule): number {

@@ -1,10 +1,18 @@
-import { useEffect, useRef, useState } from 'react'
-import type { FormEvent } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 
 import './CourseDisplayPage.css'
 import { fetchCourses, fetchSections, getCatalogConfig } from './hunterCatalogApi'
 import type { CatalogConfig, Course, Professor, Schedule, Section, SectionList, Term, Times } from './hunterCatalogTypes'
-import { generateSchedules, getGaps, toMinutes } from './utils'
+import {
+  DAY_PENALTY,
+  generateSchedules,
+  getDaysUsed,
+  getGaps,
+  getTotalPriority,
+  orderByPriority,
+  toMinutes,
+} from './utils'
 
 // What the schedule generator takes, one per added course. `sections` holds only the
 // sections the user is keeping, all from the selected term; it is null until they load.
@@ -60,6 +68,10 @@ const MAX_PER_SEMESTER = 7
 const MIN_PRIORITY = 1
 const MAX_PRIORITY = 10
 const DEFAULT_PRIORITY = 5
+// Highest minutes-per-day penalty the user can enter (a whole day).
+const MAX_DAY_PENALTY = 24 * 60
+// Starting value of the earliest-start filter's time input.
+const DEFAULT_EARLIEST = '09:00'
 
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n))
 
@@ -113,18 +125,69 @@ function SectionInfo({ section, professors }: { section: Section; professors: Re
   )
 }
 
+// "09:30" (from a time input) -> 930, the hhmm format meeting times use. null if empty.
+function parseTimeInput(value: string): number | null {
+  const match = /^(\d{1,2}):(\d{2})/.exec(value)
+  return match ? Number(match[1]) * 100 + Number(match[2]) : null
+}
+
+// Sections to leave out because they start too early, by section number, with the
+// reason. A section is too early if any of its meetings starts before `cutoff` (hhmm).
+// A lecture whose recitations (or labs) are all too early is left out too, since it
+// can't be taken without one.
+function earlySections(list: SectionList, cutoff: number): Map<string, string> {
+  const time = formatTime(cutoff)
+  const skipped = new Map<string, string>()
+  for (const s of [...list.lectures, ...flatten(list.recs), ...flatten(list.labs)]) {
+    if (meetingsOf(s).some(t => t.start < cutoff)) skipped.set(s.sectionNumber, `starts before ${time}`)
+  }
+  for (const lecture of list.lectures) {
+    if (skipped.has(lecture.sectionNumber)) continue
+    const key = lecture.customFields.associatedClass
+    const needs: [Section[] | undefined, string][] = [
+      [list.recs[key], 'recitations'],
+      [list.labs[key], 'labs'],
+    ]
+    for (const [group, name] of needs) {
+      if (group && group.length > 0 && group.every(s => skipped.has(s.sectionNumber))) {
+        skipped.set(lecture.sectionNumber, `all its ${name} start before ${time}`)
+      }
+    }
+  }
+  return skipped
+}
+
+// Copy of `list` without the sections in `skipped`. Emptied rec/lab groups are kept.
+function withoutSkipped(list: SectionList, skipped: Map<string, string>): SectionList {
+  const keep = (s: Section) => !skipped.has(s.sectionNumber)
+  const filterGroups = (groups: Record<string, Section[]>) =>
+    Object.fromEntries(Object.entries(groups).map(([k, v]) => [k, v.filter(keep)]))
+  return {
+    ...list,
+    lectures: list.lectures.filter(keep),
+    recs: filterGroups(list.recs),
+    labs: filterGroups(list.labs),
+  }
+}
+
 interface SectionRowProps {
   section: Section
   professors: Record<string, Professor>
   removed: boolean
+  // Why the earliest-start filter leaves this section out, if it does.
+  skipped?: string
   onToggle: () => void
 }
 
-function SectionRow({ section, professors, removed, onToggle }: SectionRowProps) {
+function SectionRow({ section, professors, removed, skipped, onToggle }: SectionRowProps) {
   const label = sectionLabel(section)
+  const className = ['section-row', removed && 'removed', skipped && 'skipped'].filter(Boolean).join(' ')
   return (
-    <li className={removed ? 'section-row removed' : 'section-row'}>
-      <SectionInfo section={section} professors={professors} />
+    <li className={className}>
+      <div>
+        <SectionInfo section={section} professors={professors} />
+        {skipped && <div className="skip-note">Skipped: {skipped}</div>}
+      </div>
       <button
         type="button"
         className="section-toggle"
@@ -142,11 +205,13 @@ interface SectionsDropdownProps {
   sections: SectionList | null
   error: string | undefined
   removed: RemovedSection[]
+  // Earliest start (hhmm) when that filter is on, else null.
+  cutoff: number | null
   onRemove: (section: Section, from: SectionListName) => void
   onRestore: (section: Section) => void
 }
 
-function SectionsDropdown({ sections, error, removed, onRemove, onRestore }: SectionsDropdownProps) {
+function SectionsDropdown({ sections, error, removed, cutoff, onRemove, onRestore }: SectionsDropdownProps) {
   if (error) return <p className="error">Could not load sections: {error}</p>
   if (!sections) return <p className="muted">Loading sections…</p>
 
@@ -156,12 +221,14 @@ function SectionsDropdown({ sections, error, removed, onRemove, onRestore }: Sec
   if (lectures.length === 0 && recs.length === 0 && labs.length === 0 && removed.length === 0) {
     return <p className="muted">No active sections this term.</p>
   }
+  const skipped = cutoff === null ? new Map<string, string>() : earlySections(sections, cutoff)
   const row = (from: SectionListName) => (s: Section) => (
     <SectionRow
       key={s.sectionNumber}
       section={s}
       professors={professor}
       removed={false}
+      skipped={skipped.get(s.sectionNumber)}
       onToggle={() => onRemove(s, from)}
     />
   )
@@ -212,10 +279,16 @@ function SectionsDropdown({ sections, error, removed, onRemove, onRestore }: Sec
   )
 }
 
-// A generated schedule and its total minutes of gaps, which it is ordered by.
+// A generated schedule with what it's ranked by: its total minutes of gaps, the number
+// of days it uses (for the spread penalty), and the sum of its courses' priorities.
 interface RankedSchedule {
+  // Position in generated order. Stays with the schedule when it's re-sorted, so a card
+  // keeps its open/closed state.
+  id: number
   schedule: Schedule
   gaps: number
+  days: number
+  priority: number
 }
 
 // How many schedules to show at first, and how many more each "Show more" adds.
@@ -321,13 +394,145 @@ interface SchedulesViewProps {
   // Color slot by course id, fixed when the schedules were generated so a course
   // keeps its color in every schedule.
   colors: Record<string, number>
+  // How `schedules` is ordered: with the spread-out penalty, and by total priority
+  // first. When by priority, schedules are shown in a collapsible group per total.
+  penalizeSpread: boolean
+  // Minutes each day on campus counts as, when penalizeSpread is on.
+  dayPenalty: number
+  byPriority: boolean
   onBack: () => void
 }
 
-function SchedulesView({ schedules, professors, colors, onBack }: SchedulesViewProps) {
+interface ScheduleCardProps {
+  ranked: RankedSchedule
+  number: number
+  range: { start: number; end: number }
+  professors: Record<string, Record<string, Professor>>
+  colorOf: (courseId: string) => number
+}
+
+function ScheduleCard({ ranked, number, range, professors, colorOf }: ScheduleCardProps) {
+  const { schedule, gaps, days, priority } = ranked
+  const [open, setOpen] = useState(true)
+  return (
+    <li className="schedule-card">
+      <h3>
+        <button
+          type="button"
+          className="toggle"
+          onClick={() => setOpen(o => !o)}
+          aria-expanded={open}
+        >
+          {open ? '▾' : '▸'} Schedule {number}{' '}
+          <span className="muted">
+            · {gaps} min of gaps · {days} day{days === 1 ? '' : 's'} · priority {priority}
+          </span>
+        </button>
+      </h3>
+      {open && (
+      <div className="schedule-body">
+        <ul className="course-list schedule-info">
+          {schedule.courses.map(({ course, sections }) => (
+            <li key={course.id} className="schedule-course">
+              <span className={`swatch course-color-${colorOf(course.id)}`} aria-hidden />
+              <strong>{course.courseName}</strong>
+              <ul className="course-list sections">
+                {sections.map(s => (
+                  <li key={s.sectionNumber} className="section-row">
+                    <SectionInfo section={s} professors={professors[course.id] ?? {}} />
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
+        <WeekGrid schedule={schedule} range={range} colorOf={colorOf} />
+      </div>
+      )}
+    </li>
+  )
+}
+
+interface ScheduleGroupProps {
+  // Heading of a collapsible group; null for a plain list with no heading.
+  title: string | null
+  defaultOpen: boolean
+  schedules: RankedSchedule[]
+  // Number of the group's first schedule, so numbering runs on across groups.
+  firstNumber: number
+  card: (ranked: RankedSchedule, number: number) => ReactNode
+}
+
+// A list of schedules with its own "Show more" paging, optionally under a heading that
+// collapses it. A collapsed group renders none of its cards.
+function ScheduleGroup({ title, defaultOpen, schedules, firstNumber, card }: ScheduleGroupProps) {
+  const [open, setOpen] = useState(defaultOpen)
   const [shown, setShown] = useState(SCHEDULES_PAGE)
+  const isOpen = title === null || open
+
+  return (
+    <section className="schedule-group">
+      {title !== null && (
+        <button
+          type="button"
+          className="toggle group-toggle"
+          onClick={() => setOpen(o => !o)}
+          aria-expanded={open}
+        >
+          {open ? '▾' : '▸'} {title}{' '}
+          <span className="muted">
+            ({schedules.length} schedule{schedules.length === 1 ? '' : 's'})
+          </span>
+        </button>
+      )}
+      {isOpen && (
+        <>
+          <ol className="schedule-list">
+            {schedules.slice(0, shown).map((r, i) => (
+              <Fragment key={r.id}>{card(r, firstNumber + i)}</Fragment>
+            ))}
+          </ol>
+          {shown < schedules.length && (
+            <button type="button" onClick={() => setShown(n => n + SCHEDULES_PAGE)}>
+              Show more ({schedules.length - shown} left)
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+function SchedulesView({
+  schedules,
+  professors,
+  colors,
+  penalizeSpread,
+  dayPenalty,
+  byPriority,
+  onBack,
+}: SchedulesViewProps) {
   const range = gridRange(schedules)
   const colorOf = (courseId: string) => colors[courseId] ?? 0
+
+  // One group per total priority when ordered by priority (the list is already sorted, so
+  // each total is one run); otherwise a single group without a heading.
+  const groups: { priority: number | null; start: number; items: RankedSchedule[] }[] = []
+  if (byPriority) {
+    schedules.forEach((r, i) => {
+      const last = groups[groups.length - 1]
+      if (last && last.priority === r.priority) last.items.push(r)
+      else groups.push({ priority: r.priority, start: i, items: [r] })
+    })
+  } else {
+    groups.push({ priority: null, start: 0, items: schedules })
+  }
+
+  const order = [
+    byPriority && 'highest total priority',
+    'least time between classes',
+  ].filter(Boolean).join(', then ')
+  const penaltyNote = penalizeSpread ? `, with each day on campus counting as ${dayPenalty} min` : ''
 
   return (
     <>
@@ -344,45 +549,29 @@ function SchedulesView({ schedules, professors, colors, onBack }: SchedulesViewP
           semester, or adding back removed sections.
         </p>
       ) : (
-        <p className="muted">Ordered by least time between classes.</p>
+        <p className="muted">
+          Ordered by {order}{penaltyNote}.
+        </p>
       )}
 
-      <ol className="schedule-list">
-        {schedules.slice(0, shown).map(({ schedule, gaps }, i) => (
-          <li key={i} className="schedule-card">
-            <h3>
-              Schedule {i + 1}{' '}
-              <span className="muted">
-                · {gaps} min of gaps
-              </span>
-            </h3>
-            <div className="schedule-body">
-              <ul className="course-list schedule-info">
-                {schedule.courses.map(({ course, sections }) => (
-                  <li key={course.id} className="schedule-course">
-                    <span className={`swatch course-color-${colorOf(course.id)}`} aria-hidden />
-                    <strong>{course.courseName}</strong>
-                    <ul className="course-list sections">
-                      {sections.map(s => (
-                        <li key={s.sectionNumber} className="section-row">
-                          <SectionInfo section={s} professors={professors[course.id] ?? {}} />
-                        </li>
-                      ))}
-                    </ul>
-                  </li>
-                ))}
-              </ul>
-              <WeekGrid schedule={schedule} range={range} colorOf={colorOf} />
-            </div>
-          </li>
-        ))}
-      </ol>
-
-      {shown < schedules.length && (
-        <button type="button" onClick={() => setShown(n => n + SCHEDULES_PAGE)}>
-          Show more ({schedules.length - shown} left)
-        </button>
-      )}
+      {groups.map((g, gi) => (
+        <ScheduleGroup
+          key={g.priority === null ? 'all' : `priority-${g.priority}`}
+          title={g.priority === null ? null : `Total priority ${g.priority}`}
+          defaultOpen={gi === 0}
+          schedules={g.items}
+          firstNumber={g.start + 1}
+          card={(r, number) => (
+            <ScheduleCard
+              ranked={r}
+              number={number}
+              range={range}
+              professors={professors}
+              colorOf={colorOf}
+            />
+          )}
+        />
+      ))}
     </>
   )
 }
@@ -408,10 +597,20 @@ function CourseDisplayPage() {
   const [perSemester, setPerSemester] = useState(MIN_PER_SEMESTER)
   const [priorityError, setPriorityError] = useState<string | null>(null)
 
-  // Generated schedules, best first; null while the search view is showing.
+  // Generated schedules in generated order (sortedSchedules ranks them); null while
+  // the search view is showing.
   const [schedules, setSchedules] = useState<RankedSchedule[] | null>(null)
   const [scheduleProfessors, setScheduleProfessors] = useState<Record<string, Record<string, Professor>>>({})
   const [scheduleColors, setScheduleColors] = useState<Record<string, number>>({})
+  // Leave out sections that start before a set time. Kept apart from the user's own
+  // removals, so turning it off brings every skipped section back.
+  const [earliestOn, setEarliestOn] = useState(false)
+  const [earliestTime, setEarliestTime] = useState(DEFAULT_EARLIEST)
+  // Rank schedules spread over more days lower. Applies to shown schedules right away.
+  const [penalizeSpread, setPenalizeSpread] = useState(false)
+  const [dayPenalty, setDayPenalty] = useState(DAY_PENALTY)
+  // Order by total priority first, grouped by total. Also applies right away.
+  const [byPriority, setByPriority] = useState(false)
   // Bumped on every generate, so the schedules view starts over (back at the first page).
   const [generation, setGeneration] = useState(0)
 
@@ -584,11 +783,40 @@ function CourseDisplayPage() {
   // Generating before every course's sections load would quietly leave those courses out.
   const sectionsLoading = selected.some(s => s.sections === null)
 
+  // Earliest allowed start (hhmm) while that filter is on, else null.
+  const cutoff = earliestOn ? parseTimeInput(earliestTime) : null
+
+  // Lower is better: gap minutes, plus dayPenalty minutes per day when that's turned on.
+  const score = (r: RankedSchedule) => r.gaps + (penalizeSpread ? r.days * dayPenalty : 0)
+  const byScore = schedules && [...schedules].sort((a, b) => score(a) - score(b))
+  // Applied after the gaps/penalty order, which it keeps within each priority total.
+  const sortedSchedules = byScore && (byPriority ? orderByPriority(byScore, r => r.priority) : byScore)
+
+  function changeDayPenalty(raw: number) {
+    if (Number.isNaN(raw)) return // empty or partly typed: keep the last value
+    setDayPenalty(clamp(Math.round(raw), 0, MAX_DAY_PENALTY))
+  }
+
   function handleGenerate() {
-    // Work out each schedule's gaps once, rather than again on every comparison.
-    const ranked = generateSchedules(selected, perSemester)
-      .map(schedule => ({ schedule, gaps: getGaps(schedule) }))
-      .sort((a, b) => a.gaps - b.gaps)
+    // Work out each schedule's gaps and days once, rather than again on every sort.
+    // They're stored in generated order; sortedSchedules puts them in ranked order.
+    // Priorities are taken as they are now, so editing one later doesn't change these totals.
+    const priorities: Record<string, number> = {}
+    for (const s of selected) priorities[s.course.id] = s.priority
+    const input =
+      cutoff === null
+        ? selected
+        : selected.map(s => ({
+            ...s,
+            sections: s.sections && withoutSkipped(s.sections, earlySections(s.sections, cutoff)),
+          }))
+    const ranked = generateSchedules(input, perSemester).map((schedule, id) => ({
+      id,
+      schedule,
+      gaps: getGaps(schedule),
+      days: getDaysUsed(schedule),
+      priority: getTotalPriority(schedule, priorities),
+    }))
 
     // Keep the professor names the schedules were made with, in case sections change later.
     const professors: Record<string, Record<string, Professor>> = {}
@@ -642,6 +870,57 @@ function CourseDisplayPage() {
 
         {priorityError && <p className="error small">{priorityError}</p>}
 
+        <label className="term-select">
+          <input
+            type="checkbox"
+            checked={earliestOn}
+            onChange={e => setEarliestOn(e.target.checked)}
+          />{' '}
+          No classes before{' '}
+          <input
+            type="time"
+            value={earliestTime}
+            onChange={e => {
+              if (e.target.value) setEarliestTime(e.target.value) // ignore a cleared field
+            }}
+            aria-label="Earliest class start time"
+          />
+        </label>
+
+        <label className="term-select">
+          <input
+            type="checkbox"
+            checked={penalizeSpread}
+            onChange={e => setPenalizeSpread(e.target.checked)}
+          />{' '}
+          Prefer fewer days on campus
+        </label>
+
+        <label className="term-select indented">
+          Each day counts as{' '}
+          <input
+            type="number"
+            className="number-input"
+            min={0}
+            max={MAX_DAY_PENALTY}
+            step={15}
+            value={dayPenalty}
+            onChange={e => changeDayPenalty(e.target.valueAsNumber)}
+            disabled={!penalizeSpread}
+            aria-label="Minutes each day on campus counts as"
+          />{' '}
+          min of gaps
+        </label>
+
+        <label className="term-select">
+          <input
+            type="checkbox"
+            checked={byPriority}
+            onChange={e => setByPriority(e.target.checked)}
+          />{' '}
+          Order by priority
+        </label>
+
         <button
           type="button"
           className="generate-button"
@@ -688,6 +967,7 @@ function CourseDisplayPage() {
                       sections={entry.sections}
                       error={sectionErrors[course.id]}
                       removed={removedSections[course.id] ?? []}
+                      cutoff={cutoff}
                       onRemove={(s, from) => removeSection(course.id, s, from)}
                       onRestore={s => restoreSection(course.id, s)}
                     />
@@ -703,9 +983,12 @@ function CourseDisplayPage() {
         {schedules ? (
           <SchedulesView
             key={generation}
-            schedules={schedules}
+            schedules={sortedSchedules ?? []}
             professors={scheduleProfessors}
             colors={scheduleColors}
+            penalizeSpread={penalizeSpread}
+            dayPenalty={dayPenalty}
+            byPriority={byPriority}
             onBack={() => setSchedules(null)}
           />
         ) : (

@@ -101,6 +101,15 @@
   text-decoration: line-through;
 }
 
+.section-row.skipped .section-info {
+  opacity: 0.4;
+}
+
+.skip-note {
+  font-size: 13px;
+  font-style: italic;
+}
+
 .section-toggle {
   flex-shrink: 0;
   width: 1.8em;
@@ -142,6 +151,18 @@
   gap: 12px;
 }
 
+.schedule-group {
+  margin: 12px 0;
+}
+
+.group-toggle {
+  display: block;
+  width: 100%;
+  padding: 8px 0;
+  font-size: 18px;
+  border-bottom: 1px solid var(--border);
+}
+
 .schedule-list {
   list-style: none;
   padding: 0;
@@ -153,6 +174,14 @@
   margin-bottom: 12px;
   border: 1px solid var(--border);
   border-radius: 6px;
+}
+
+.schedule-card h3 .toggle {
+  font-size: inherit;
+}
+
+.indented {
+  margin-left: 1.5em;
 }
 
 .schedule-card h3 {
